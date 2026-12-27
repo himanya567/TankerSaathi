@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="TankerSaathi — Smart water tanker dispatch, keypad IVR reporting, constrained shortest-path routing, SHA-256 tamper-evident audit chain, and leak trace simulation. 100% client-side." />
+  <title>TankerSaathi — Smart Water Dispatch & Integrity Engine</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f4c81'/%3E%3Cpath d='M16 5.5l6.8 6.8a9.6 9.6 0 1 1-13.6 0z' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-theme="light" data-skin="civic">
+  <div class="shell">
+
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path>
+            <path d="M9 14a3 3 0 0 0 3 3"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 id="brandTitle">TankerSaathi</h1>
+          <p id="brandSubtitle">One button, and water reaches who needs it first.</p>
+        </div>
+      </div>
+
+      <nav class="topbar-controls" aria-label="Workspace controls">
+        <div class="segmented" role="tablist" aria-label="Workspace mode">
+          <button id="modeTankerBtn" type="button" class="seg-btn active" role="tab" aria-selected="true" onclick="setMode('tanker')">Dispatch</button>
+          <button id="modeBenchBtn" type="button" class="seg-btn" role="tab" aria-selected="false" onclick="setMode('bench')">Benchmark</button>
+          <button id="modePipeBtn" type="button" class="seg-btn" role="tab" aria-selected="false" onclick="setMode('pipe')">Leak Trace</button>
+        </div>
+
+        <button id="heatwaveBtn" type="button" class="ctrl-btn" onclick="toggleHeatwave()" title="Toggle 1.35× heatwave / sandstorm demand surge">
+          Heatwave: <span id="heatwaveLabel" class="muted">Off</span>
+        </button>
+
+        <button id="skinToggleBtn" type="button" class="ctrl-btn" onclick="toggleSkin()" title="Switch between Civic and Dune/Arrakis naming and palette">
+          Skin: <span id="skinLabel" class="accent-txt strong">Civic</span>
+        </button>
+
+        <button id="themeToggleBtn" type="button" class="ctrl-btn" onclick="toggleLightDark()" aria-label="Toggle light and dark theme" title="Toggle Light / Dark mode">
+          <span id="themeLabel">Dark</span>
+        </button>
+
+        <button type="button" class="ctrl-btn ghost" onclick="resetAll()" title="Reset simulation state and clear localStorage">
+          Reset
+        </button>
+      </nav>
+    </header>
+
+    <!-- Status Toast -->
+    <div id="toastBar" class="toast hidden" role="status" aria-live="polite">
+      <div class="toast-inner">
+        <span id="toastDot" class="toast-dot"></span>
+        <span id="toastText"></span>
+      </div>
+      <button type="button" class="link-btn" onclick="hideToast()">Dismiss</button>
+    </div>
+
+    <!-- ==================== VIEW 1: DISPATCH ==================== -->
+    <main id="tankerView" class="view-stack">
+
+      <!-- KPI Strip -->
+      <section class="kpi-grid" aria-label="System metrics">
+        <div class="kpi-card">
+          <span class="kpi-label">Critical <span data-term="zones">Areas</span></span>
+          <div class="kpi-row">
+            <span id="kpiCritical" class="kpi-val tabular">0</span>
+            <span id="kpiLowSub" class="pill pill-low tabular">0 low</span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label"><span data-term="tankers">Tankers</span> Active / Load</span>
+          <div class="kpi-row">
+            <span id="kpiFleet" class="kpi-val tabular">0 / 3</span>
+            <span id="kpiLoadSub" class="kpi-sub tabular">30k L left</span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Integrity Flags</span>
+          <div class="kpi-row">
+            <span id="kpiAlerts" class="kpi-val tabular">0</span>
+            <span id="kpiChainSub" class="pill pill-ok tabular">Hash OK</span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Next Shortage (Dynamic)</span>
+          <div class="kpi-row">
+            <span id="kpiNextOut" class="kpi-val tabular">--</span>
+            <span id="kpiNextName" class="kpi-sub truncate">All ok</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Workspace Split -->
+      <section class="workspace">
+
+        <!-- Left Column: Map, Inspector, Forecast -->
+        <div class="main-col">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Live Dispatch Map</h2>
+                <p class="panel-sub">Click an area to inspect or split-dispatch. Click any road to cycle <strong>Open → Slow (2×) → Blocked</strong>. Narrow lanes (<code>≤10k</code>) reroute heavy tankers.</p>
+              </div>
+              <div class="head-actions">
+                <button id="playPauseBtn" type="button" class="btn-sm" onclick="toggleAutoPlay()">▶ Auto-Play</button>
+                <button type="button" class="btn-sm" onclick="stepTankers()">Step</button>
+                <button type="button" class="btn-sm tabular" onclick="simulateClock(30)">+30m</button>
+                <button type="button" class="btn-sm btn-accent" onclick="dispatchTopUrgent()">Dispatch #1</button>
+              </div>
+            </div>
+
+            <div class="map-wrap">
+              <svg id="cityMap" viewBox="0 0 800 455" class="map-svg" role="img" aria-label="Interactive road network and water dispatch map">
+                <g id="mapContours" fill="none" stroke="var(--map-contour)" stroke-width="1.2"></g>
+                <g id="mapEdges"></g>
+                <g id="mapRoutes"></g>
+                <g id="mapEdgeLabels"></g>
+                <g id="mapDepots"></g>
+                <g id="mapZones"></g>
+                <g id="mapTankers"></g>
+              </svg>
+            </div>
+
+            <div class="map-legend">
+              <span class="leg-item"><i class="dot dot-ok"></i>OK</span>
+              <span class="leg-item"><i class="dot dot-low"></i>Low (2)</span>
+              <span class="leg-item"><i class="dot dot-crit"></i>Empty (1)</span>
+              <span class="leg-item"><i class="swatch swatch-route"></i>Active Path</span>
+              <span class="leg-item"><i class="swatch swatch-slow"></i>Slow 2×</span>
+              <span class="leg-item"><i class="swatch swatch-block"></i><span id="hazardLegendText">Blocked</span></span>
+              <span class="leg-item"><code>≤10k</code> Narrow lane</span>
+              <span id="simClockLabel" class="clock-pill mono tabular">Sim 09:00 · 1.25×</span>
+            </div>
+          </div>
+
+          <!-- Selected Area Inspector -->
+          <div id="zoneInspector" class="panel panel-pad"></div>
+
+          <!-- Dynamic Shortage Prediction -->
+          <div class="panel panel-pad stack-sm">
+            <div class="panel-head-inline">
+              <div>
+                <h2 class="panel-title">Dynamic Shortage Forecast</h2>
+                <p class="panel-sub">Integrates time-of-day peaks, school hours, and heatwave multipliers in 15-min steps.</p>
+              </div>
+              <div class="chip-row">
+                <button type="button" class="chip-btn mono" onclick="openAlgoModal('heap')">Max-Heap + SLA</button>
+                <button type="button" class="chip-btn mono" onclick="openAlgoModal('map')">HashMap</button>
+                <button type="button" class="chip-btn mono" onclick="openAlgoModal('dijkstra')">Dijkstra</button>
+              </div>
+            </div>
+            <div id="forecastChart" class="forecast-list"></div>
+          </div>
+        </div>
+
+        <!-- Right Column: 3-Tab Operations Panel -->
+        <aside class="panel side-col" aria-label="Operations panel">
+          <div class="side-tabs" role="tablist">
+            <button id="tabBtnKeypad" type="button" class="side-tab active" role="tab" onclick="setSideTab('keypad')">Keypad</button>
+            <button id="tabBtnQueue" type="button" class="side-tab" role="tab" onclick="setSideTab('queue')">Queue</button>
+            <button id="tabBtnAlerts" type="button" class="side-tab" role="tab" onclick="setSideTab('alerts')">Alerts <span id="alertsTabBadge" class="pill pill-crit hidden tabular">0</span></button>
+          </div>
+
+          <!-- Tab 1: Basic Phone IVR Keypad -->
+          <div id="sidePanelKeypad" class="side-body">
+            <div class="field-group">
+              <div class="field-head">
+                <label for="phoneSelect" class="field-label">Caller Phone (No Smartphone Needed)</label>
+                <span id="hhLookupPill" class="pill pill-water mono">HH-101</span>
+              </div>
+              <select id="phoneSelect" class="select-input" onchange="onPhoneChange()"></select>
+              <p id="phoneMeta" class="field-hint"></p>
+            </div>
+
+            <!-- Simulated Feature Phone Display -->
+            <div class="ivr-box">
+              <div class="ivr-top mono">
+                <span>IVR · 1800-WATER</span>
+                <div class="ivr-toggles">
+                  <button id="langToggleBtn" type="button" class="mini-toggle" onclick="toggleLang()" title="Toggle English / Hindi IVR text">EN</button>
+                  <button id="voiceToggleBtn" type="button" class="mini-toggle" onclick="toggleVoice()" title="Toggle browser voice readout">🔇</button>
+                </div>
+              </div>
+              <div id="ivrMetaLine" class="ivr-meta mono tabular">Ready</div>
+              <div id="ivrScreen" class="ivr-screen mono">Ready. Press 1 (Finished), 2 (Low), 3 (OTP Verify), or 9 (Undo within 10m).</div>
+
+              <div class="otp-row">
+                <input id="otpInput" type="text" maxlength="4" inputmode="numeric" placeholder="4-digit OTP" aria-label="4-digit delivery OTP" class="otp-input mono tabular" />
+                <button type="button" class="btn-sm btn-water" onclick="confirmDeliveryWithOtp()">Verify Key 3</button>
+              </div>
+            </div>
+
+            <!-- Primary Keys -->
+            <div class="keypad-grid primary-keys">
+              <button type="button" class="key-btn key-lg" onclick="pressKeypad('1')">
+                <span class="key-num tabular">1</span>
+                <span id="key1Lbl" class="key-cap txt-crit">Finished</span>
+              </button>
+              <button type="button" class="key-btn key-lg" onclick="pressKeypad('2')">
+                <span class="key-num tabular">2</span>
+                <span id="key2Lbl" class="key-cap txt-low">Low</span>
+              </button>
+              <button type="button" class="key-btn key-lg" onclick="pressKeypad('3')">
+                <span class="key-num tabular">3</span>
+                <span id="key3Lbl" class="key-cap txt-water">OTP OK</span>
+              </button>
+            </div>
+
+            <!-- Secondary Keys -->
+            <div class="keypad-grid">
+              <button type="button" class="key-btn" onclick="pressDigit('4')">4</button>
+              <button type="button" class="key-btn" onclick="pressDigit('5')">5</button>
+              <button type="button" class="key-btn" onclick="pressDigit('6')">6</button>
+              <button type="button" class="key-btn" onclick="pressDigit('7')">7</button>
+              <button type="button" class="key-btn" onclick="pressDigit('8')">8</button>
+              <button type="button" class="key-btn" onclick="pressKeypad('9')">9 Undo</button>
+              <button type="button" class="key-btn muted" onclick="clearOtp()">* Clear</button>
+              <button type="button" class="key-btn" onclick="pressDigit('0')">0</button>
+              <button type="button" class="key-btn muted" onclick="confirmDeliveryWithOtp()"># Send</button>
+            </div>
+
+            <!-- Demo Shortcuts -->
+            <div class="demo-box">
+              <p class="section-cap">One-Click Judge Demos</p>
+              <div class="chip-row">
+                <button type="button" class="chip-btn" onclick="demoDuplicateCall()">1-Home Dedup</button>
+                <button type="button" class="chip-btn" onclick="demoMisuseCheck()">False Empty</button>
+                <button type="button" class="chip-btn" onclick="demoLeakSpike()">Leak Spike</button>
+                <button type="button" class="chip-btn" onclick="demoSplitHospital()">Split Fill Z2</button>
+                <button type="button" class="chip-btn" onclick="demoOtpLockout()">OTP Lockout</button>
+                <button type="button" class="chip-btn" onclick="demoGhostTanker()">Ghost Tanker</button>
+                <button type="button" class="chip-btn" onclick="demoUnregistered()">Unregistered #</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Priority Queue & Fleet -->
+          <div id="sidePanelQueue" class="side-body hidden">
+            <div class="panel-head-inline">
+              <h3 class="section-cap">Priority Heap (SLA Aging)</h3>
+              <button type="button" class="link-btn accent-txt" onclick="openAlgoModal('heap')">Formula</button>
+            </div>
+            <div id="priorityList" class="card-list"></div>
+
+            <div class="divider"></div>
+            <h3 class="section-cap"><span data-term="tankers">Tanker</span> Fleet (Load & Refill)</h3>
+            <div id="fleetList" class="card-list"></div>
+          </div>
+
+          <!-- Tab 3: Alerts & SHA-256 Chain -->
+          <div id="sidePanelAlerts" class="side-body hidden">
+            <h3 class="section-cap">Flags (Ghost / Misuse / Leak / Provisional)</h3>
+            <div id="alertsList" class="card-list"></div>
+
+            <div class="divider"></div>
+            <div class="panel-head-inline">
+              <h3 class="section-cap">SHA-256 Audit Chain</h3>
+              <span id="chainStatusPill" class="pill pill-ok mono">Valid</span>
+            </div>
+            <div class="chip-row">
+              <button type="button" class="btn-sm" onclick="verifyAndReportChain()">Verify Chain</button>
+              <button type="button" class="btn-sm btn-danger-outline" onclick="simulateAuditTamper()">Simulate Tamper</button>
+              <button id="restoreChainBtn" type="button" class="btn-sm hidden" onclick="restoreAuditChain()">Restore Log</button>
+            </div>
+            <div id="auditLogList" class="audit-list"></div>
+          </div>
+        </aside>
+      </section>
+    </main>
+
+    <!-- ==================== VIEW 2: BENCHMARK ==================== -->
+    <main id="benchView" class="hidden view-stack">
+      <section class="panel panel-pad stack-md">
+        <div class="panel-head-inline">
+          <div>
+            <h2 class="panel-title">Benchmark: Naive FCFS vs. TankerSaathi</h2>
+            <p class="panel-sub">Deterministic comparison running identical crisis event scripts through both dispatchers in pure JavaScript.</p>
+          </div>
+          <div class="chip-row">
+            <button id="benchBtn-heatwave" type="button" class="btn-sm" onclick="selectBenchmark('heatwave')">Heatwave Surge</button>
+            <button id="benchBtn-hospital_block" type="button" class="btn-sm" onclick="selectBenchmark('hospital_block')">Hospital + Road Block</button>
+            <button id="benchBtn-spam_ghost" type="button" class="btn-sm" onclick="selectBenchmark('spam_ghost')">Spam + Leak + Ghost</button>
+          </div>
+        </div>
+        <div id="benchContent" class="stack-sm"></div>
+      </section>
+    </main>
+
+    <!-- ==================== VIEW 3: LEAK TRACE (JALRAKSHAK) ==================== -->
+    <main id="pipeView" class="hidden view-stack">
+      <section class="workspace">
+        <div class="main-col">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Leak & Contamination Trace (JalRakshak Fallback)</h2>
+                <p class="panel-sub">Click homes to report dirty/leaking water, or click valves (V1–V3) to isolate the suspect branch before dirty water arrives downstream.</p>
+              </div>
+              <div class="head-actions">
+                <button type="button" class="btn-sm btn-accent" onclick="runJalDemo()">Run 3-Home Demo</button>
+                <button type="button" class="btn-sm" onclick="resetPipes()">Reset</button>
+              </div>
+            </div>
+
+            <div class="map-wrap">
+              <svg id="pipeMap" viewBox="0 0 760 390" class="map-svg" role="img" aria-label="Water pipe network contamination tracing diagram">
+                <g id="pipeEdges"></g>
+                <g id="pipeValves"></g>
+                <g id="pipeNodes"></g>
+              </svg>
+            </div>
+
+            <div class="map-legend">
+              <span class="leg-item"><i class="dot dot-ok"></i>Clean</span>
+              <span class="leg-item"><i class="dot dot-dirty"></i>Dirty / Leak</span>
+              <span class="leg-item"><i class="dot dot-low"></i>Downstream Warning</span>
+              <span class="leg-item"><i class="swatch swatch-block"></i>Suspect Pipe</span>
+              <span class="leg-item"><i class="dot dot-water"></i>Valve (click to close)</span>
+            </div>
+          </div>
+        </div>
+
+        <aside class="panel side-col side-body" aria-label="Pipe trace summary">
+          <div>
+            <h3 class="panel-title">Upstream Trace & Fleet Link</h3>
+            <p class="panel-sub">Finds the shared upstream pipe of complaining homes, runs BFS downstream to warn taps ahead of flow, and dispatches a real idle tanker to the linked area.</p>
+          </div>
+          <div class="field-group">
+            <label for="jalZoneSelect" class="field-label">Linked Dispatch Area</label>
+            <select id="jalZoneSelect" class="select-input" onchange="onJalZoneChange()"></select>
+          </div>
+          <div id="jalSummary" class="info-box"></div>
+          <div id="jalActions" class="stack-xs"></div>
+        </aside>
+      </section>
+    </main>
+
+    <footer class="footer muted">
+      TankerSaathi · Pure HTML, CSS &amp; JavaScript · Offline-ready with <code>localStorage</code> &amp; FIPS 180-4 SHA-256 hash chain · No backend required
+    </footer>
+  </div>
+
+  <!-- Algorithm Inspector Modal -->
+  <div id="algoModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" onclick="closeAlgoModal(event)">
+    <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="panel-head-inline">
+        <div>
+          <h3 id="algoModalTitle" class="panel-title"></h3>
+          <p id="algoModalSub" class="panel-sub"></p>
+        </div>
+        <button type="button" class="btn-sm" onclick="closeAlgoModal()">Close</button>
+      </div>
+      <div id="algoModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
