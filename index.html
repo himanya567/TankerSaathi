@@ -45,6 +45,8 @@
           <span id="themeLabel">Dark</span>
         </button>
 
+        <a id="apiStatusLink" class="ctrl-btn api-pill api-local" href="#" target="_blank" rel="noopener" title="Running offline in browser (localStorage). Start Python backend for shared SQLite sync." onclick="if (!backendOnline) { event.preventDefault(); showToast('Running offline in browser. Start Python backend (uvicorn backend.main:app) for live shared DB sync.', 'info'); }">Local</a>
+
         <button type="button" class="ctrl-btn ghost" onclick="resetAll()" title="Reset simulation state and clear localStorage">
           Reset
         </button>

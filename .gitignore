@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+backend/tankersaathi.db
+backend/tankersaathi.db-journal
+backend/tankersaathi.db-wal
+backend/tankersaathi.db-shm
+.venv/

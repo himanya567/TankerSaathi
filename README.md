@@ -33,6 +33,25 @@ python3 -m http.server 4178
 # then open http://localhost:4178
 ```
 
+## Run with Python Backend (FastAPI + SQLite, No Login)
+
+For shared SQLite persistence across multiple open tabs/phones (plus interactive Swagger API docs at `/docs`):
+
+```bash
+pip install -r backend/requirements.txt
+python3 -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+# App: http://127.0.0.1:8000/
+# Interactive API docs: http://127.0.0.1:8000/docs
+```
+
+Run the automated backend test suite:
+
+```bash
+python3 -m unittest backend/test_api.py
+```
+
+When hosted on GitHub Pages without a backend running, the frontend automatically runs offline via `localStorage` with zero errors.
+
 ## 3-Minute Demo Flow
 
 1. **Keypad & Dedup:** Click **1-Home Dedup** (`HH-101` blocks duplicate call from phone 2), then **False Empty** and **Leak Spike**.

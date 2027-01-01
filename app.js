@@ -1832,6 +1832,290 @@ function renderPipeView() {
 }
 
 // =========================================================================
+// 11. PYTHON FASTAPI + SQLITE SYNC BRIDGE (Auto-fallback to localStorage)
+// =========================================================================
+let backendOnline = false;
+let apiBase = '';
+let pollTimer = null;
+
+function resolveApiCandidate() {
+  if (typeof window === 'undefined' || !window.location) return null;
+  const params = new URLSearchParams(window.location.search || '');
+  const override = params.get('api');
+  if (override) return override.replace(/\/+$/, '');
+  const host = window.location.hostname;
+  if (host === '127.0.0.1' || host === 'localhost') {
+    return window.location.port === '8000' ? '' : 'http://127.0.0.1:8000';
+  }
+  return null; // Skip probing localhost on GitHub Pages HTTPS (avoids mixed-content errors)
+}
+
+function hydrateState(remote) {
+  if (!remote || !Array.isArray(remote.zones)) return;
+  const keep = {
+    theme: state.theme, skin: state.skin, lang: state.lang, voiceOn: state.voiceOn,
+    mode: state.mode, sideTab: state.sideTab, benchScenario: state.benchScenario,
+    selectedZoneId: state.selectedZoneId, selectedPhone: state.selectedPhone
+  };
+  state = {
+    ...remote,
+    ...keep,
+    zoneActiveHouseholds: new Map((remote.zoneActiveHouseholds || []).map(([k, arr]) => [k, new Set(arr)])),
+    phoneCallHistory: new Map(remote.phoneCallHistory || []),
+    roadStates: new Map(remote.roadStates || []),
+    usedOtpCodes: new Set(remote.usedOtpCodes || []),
+    deliveries: Array.isArray(remote.deliveries) ? remote.deliveries : [],
+    jal: {
+      dirtyHomes: new Set((remote.jal && remote.jal.dirtyHomes) || []),
+      closedValves: new Set((remote.jal && remote.jal.closedValves) || []),
+      linkedZoneId: (remote.jal && remote.jal.linkedZoneId) || 'Z1'
+    }
+  };
+  ({ phoneToHousehold, householdById } = buildHouseholdLookups(state));
+  const restoreBtn = document.getElementById('restoreChainBtn');
+  if (restoreBtn) restoreBtn.classList.toggle('hidden', !state.auditBackupSnapshot);
+}
+
+function updateApiBadge(online) {
+  const el = document.getElementById('apiStatusLink');
+  if (!el) return;
+  if (online) {
+    el.textContent = 'API: Live';
+    el.className = 'ctrl-btn api-pill api-online';
+    el.href = `${apiBase || ''}/docs`;
+    el.title = 'Connected to Python FastAPI + SQLite backend. Click to open /docs.';
+  } else {
+    el.textContent = 'Local';
+    el.className = 'ctrl-btn api-pill api-local';
+    el.href = '#';
+    el.title = 'Running offline in browser (localStorage). Start Python backend for shared SQLite sync.';
+  }
+}
+
+async function apiJson(path, method = 'GET', body = null) {
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body !== null) opts.body = JSON.stringify(body);
+  const res = await fetch(`${apiBase}${path}`, opts);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function applyApiResponse(res, updateScreen = false) {
+  if (res && res.state) hydrateState(res.state);
+  if (updateScreen && res && res.screenText) {
+    const scr = document.getElementById('ivrScreen');
+    if (scr) scr.textContent = res.screenText;
+    speakIvr(res.screenText);
+  }
+  if (res && res.message) showToast(res.message, res.level || 'info');
+  applyThemeAttributes();
+  onPhoneChange();
+  populateJalZoneSelect();
+  renderAll();
+  if (state.mode === 'pipe') renderPipeView();
+}
+
+async function probeBackend() {
+  const cand = resolveApiCandidate();
+  if (cand === null || typeof fetch === 'undefined') { updateApiBadge(false); return; }
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const tid = ac ? setTimeout(() => ac.abort(), 1200) : null;
+  try {
+    const r = await fetch(`${cand}/api/health`, ac ? { signal: ac.signal } : {});
+    if (!r.ok) throw new Error('unhealthy');
+    apiBase = cand;
+    backendOnline = true;
+    const stRes = await apiJson('/api/state');
+    hydrateState(stRes.state);
+    updateApiBadge(true);
+    applyThemeAttributes();
+    populatePhoneSelect();
+    populateJalZoneSelect();
+    renderAll();
+    if (state.mode === 'pipe') renderPipeView();
+    if (state.mode === 'bench') selectBenchmark(state.benchScenario);
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      if (!backendOnline) return;
+      try {
+        const sr = await apiJson('/api/state');
+        hydrateState(sr.state);
+        applyThemeAttributes();
+        renderAll();
+        if (state.mode === 'pipe') renderPipeView();
+      } catch (_) {}
+    }, 3000);
+  } catch (_) {
+    backendOnline = false;
+    updateApiBadge(false);
+  } finally {
+    if (tid) clearTimeout(tid);
+  }
+}
+
+// Wrap global actions to route through FastAPI when online, else fall back locally
+const _local = {
+  resetAll, toggleHeatwave, simulateClock, stepTankers, dispatchTopUrgent,
+  dispatchTankerTo, sendTankerToRefill, pressKeypad, confirmDeliveryWithOtp,
+  driverClaimsDelivered, resolveGhostAlert, handleMisuseFlag, handleProvisional,
+  cycleRoadState, manualOverrideStatus, verifyAndReportChain, simulateAuditTamper,
+  restoreAuditChain, toggleDirtyHome, toggleValve, runJalDemo, resetPipes,
+  onJalZoneChange, openLeakTraceForZone, dispatchCleanFromJal, selectBenchmark,
+  demoLeakSpike, demoSplitHospital, demoOtpLockout, demoGhostTanker
+};
+
+async function runApi(fn, fallback) {
+  if (!backendOnline) return fallback();
+  try {
+    return await fn();
+  } catch (err) {
+    backendOnline = false;
+    updateApiBadge(false);
+    showToast('Backend disconnected — switched to offline local mode.', 'warn');
+    return fallback();
+  }
+}
+
+resetAll = () => runApi(async () => {
+  if (autoPlayTimer) { clearInterval(autoPlayTimer); autoPlayTimer = null; document.getElementById('playPauseBtn').textContent = '▶ Auto-Play'; }
+  const res = await apiJson('/api/reset', 'POST');
+  document.getElementById('otpInput').value = '';
+  document.getElementById('ivrScreen').textContent = 'Ready. Press 1 (Finished), 2 (Low), 3 (OTP Verify), or 9 (Undo within 10m).';
+  applyApiResponse(res);
+}, _local.resetAll);
+
+toggleHeatwave = () => runApi(async () => applyApiResponse(await apiJson('/api/heatwave', 'POST')), _local.toggleHeatwave);
+simulateClock = (mins = 30, quiet = false) => runApi(async () => {
+  const res = await apiJson('/api/sim/tick', 'POST', { mins });
+  hydrateState(res.state);
+  if (!quiet && res.message) showToast(res.message, res.level || 'info');
+  onPhoneChange(); renderAll();
+}, () => _local.simulateClock(mins, quiet));
+stepTankers = (quiet = false) => runApi(async () => {
+  const res = await apiJson('/api/tankers/step', 'POST');
+  hydrateState(res.state);
+  if (!quiet && res.message) showToast(res.message, res.level || 'info');
+  renderAll();
+}, () => _local.stepTankers(quiet));
+dispatchTopUrgent = () => runApi(async () => applyApiResponse(await apiJson('/api/tankers/dispatch-top', 'POST')), _local.dispatchTopUrgent);
+dispatchTankerTo = (zoneId) => runApi(async () => {
+  const res = await apiJson('/api/tankers/dispatch', 'POST', { zoneId });
+  state.selectedZoneId = zoneId;
+  applyApiResponse(res);
+  return res.ok;
+}, () => _local.dispatchTankerTo(zoneId));
+sendTankerToRefill = (tid) => runApi(async () => applyApiResponse(await apiJson(`/api/tankers/${encodeURIComponent(tid)}/refill`, 'POST')), () => _local.sendTankerToRefill(tid));
+driverClaimsDelivered = (tid) => runApi(async () => {
+  const res = await apiJson(`/api/tankers/${encodeURIComponent(tid)}/ghost-claim`, 'POST');
+  applyApiResponse(res);
+  setSideTab('alerts');
+}, () => _local.driverClaimsDelivered(tid));
+pressKeypad = (key) => runApi(async () => {
+  if (key === '3') {
+    const activeDels = activeDeliveriesForZone((householdById.get(phoneToHousehold.get(state.selectedPhone)) || {}).zoneId || state.selectedZoneId);
+    if (activeDels.length && !document.getElementById('otpInput').value) document.getElementById('otpInput').value = activeDels[0].code;
+    return confirmDeliveryWithOtp();
+  }
+  const res = await apiJson('/api/ivr/report', 'POST', { phone: state.selectedPhone, key, zoneId: state.selectedZoneId, lang: state.lang });
+  applyApiResponse(res, true);
+}, () => _local.pressKeypad(key));
+confirmDeliveryWithOtp = (backupOverride = false, specificDeliveryId = null) => runApi(async () => {
+  const code = document.getElementById('otpInput').value.trim();
+  const res = await apiJson('/api/deliveries/verify', 'POST', {
+    deliveryId: specificDeliveryId, code, phone: state.selectedPhone, zoneId: state.selectedZoneId, backupOverride: Boolean(backupOverride)
+  });
+  if (res.ok) document.getElementById('otpInput').value = '';
+  applyApiResponse(res, true);
+}, () => _local.confirmDeliveryWithOtp(backupOverride, specificDeliveryId));
+resolveGhostAlert = (aid) => runApi(async () => applyApiResponse(await apiJson(`/api/alerts/ghost/${encodeURIComponent(aid)}/resolve`, 'POST')), () => _local.resolveGhostAlert(aid));
+handleMisuseFlag = (fid, decision) => runApi(async () => applyApiResponse(await apiJson(`/api/alerts/flag/${encodeURIComponent(fid)}`, 'POST', { decision })), () => _local.handleMisuseFlag(fid, decision));
+handleProvisional = (pid, approve) => runApi(async () => applyApiResponse(await apiJson(`/api/alerts/provisional/${encodeURIComponent(pid)}`, 'POST', { approve })), () => _local.handleProvisional(pid, approve));
+cycleRoadState = (a, b) => runApi(async () => applyApiResponse(await apiJson('/api/roads/cycle', 'POST', { a, b })), () => _local.cycleRoadState(a, b));
+manualOverrideStatus = (zid, st) => runApi(async () => applyApiResponse(await apiJson(`/api/zones/${encodeURIComponent(zid)}/override`, 'POST', { status: st })), () => _local.manualOverrideStatus(zid, st));
+verifyAndReportChain = () => runApi(async () => {
+  const res = await apiJson('/api/audit/verify');
+  const pill = document.getElementById('chainStatusPill');
+  if (res.valid) { pill.textContent = `Valid (${res.count})`; pill.className = 'pill pill-ok mono'; showToast(`✓ SHA-256 chain intact across ${res.count} entries.`, 'ok'); }
+  else { pill.textContent = `BROKEN #${res.brokenIdx}`; pill.className = 'pill pill-crit mono'; showToast(`✗ Tamper detected at entry #${res.brokenIdx}: ${res.reason}!`, 'crit'); }
+  renderKPIs(); renderAlerts();
+}, _local.verifyAndReportChain);
+simulateAuditTamper = () => runApi(async () => {
+  const res = await apiJson('/api/audit/tamper', 'POST');
+  applyApiResponse(res);
+  const av = res.extra && res.extra.auditVerify;
+  if (av) { const pill = document.getElementById('chainStatusPill'); pill.textContent = `BROKEN #${av.brokenIdx}`; pill.className = 'pill pill-crit mono'; }
+}, _local.simulateAuditTamper);
+restoreAuditChain = () => runApi(async () => {
+  const res = await apiJson('/api/audit/restore', 'POST');
+  applyApiResponse(res);
+  const av = res.extra && res.extra.auditVerify;
+  if (av) { const pill = document.getElementById('chainStatusPill'); pill.textContent = `Valid (${av.count})`; pill.className = 'pill pill-ok mono'; }
+}, _local.restoreAuditChain);
+toggleDirtyHome = (id) => runApi(async () => applyApiResponse(await apiJson('/api/jal', 'POST', { action: 'toggle_home', nodeId: id })), () => _local.toggleDirtyHome(id));
+toggleValve = (id) => runApi(async () => applyApiResponse(await apiJson('/api/jal', 'POST', { action: 'toggle_valve', nodeId: id })), () => _local.toggleValve(id));
+runJalDemo = () => runApi(async () => applyApiResponse(await apiJson('/api/jal', 'POST', { action: 'demo' })), _local.runJalDemo);
+resetPipes = () => runApi(async () => applyApiResponse(await apiJson('/api/jal', 'POST', { action: 'reset' })), _local.resetPipes);
+onJalZoneChange = () => runApi(async () => {
+  const zid = document.getElementById('jalZoneSelect').value;
+  applyApiResponse(await apiJson('/api/jal', 'POST', { action: 'link_zone', zoneId: zid }));
+}, _local.onJalZoneChange);
+openLeakTraceForZone = (zid) => runApi(async () => {
+  applyApiResponse(await apiJson('/api/jal', 'POST', { action: 'open_for_zone', zoneId: zid }));
+  setMode('pipe');
+}, () => _local.openLeakTraceForZone(zid));
+dispatchCleanFromJal = () => runApi(async () => {
+  const ok = await dispatchTankerTo(state.jal.linkedZoneId);
+  if (ok) { setMode('tanker'); setSideTab('queue'); }
+}, _local.dispatchCleanFromJal);
+demoLeakSpike = () => runApi(async () => {
+  setSideTab('keypad');
+  document.getElementById('phoneSelect').value = '+91 98801-8801';
+  onPhoneChange();
+  applyApiResponse(await apiJson('/api/demo/leak-spike', 'POST'), true);
+}, _local.demoLeakSpike);
+demoSplitHospital = () => runApi(async () => {
+  const ok1 = await dispatchTankerTo('Z2');
+  const ok2 = await dispatchTankerTo('Z2');
+  if (ok1 || ok2) showToast('Hospital Z2 split-dispatched with multiple tankers!', 'ok');
+}, _local.demoSplitHospital);
+demoOtpLockout = () => runApi(async () => {
+  if (!activeDeliveriesForZone('Z1').length) await dispatchTankerTo('Z1');
+  setSideTab('keypad');
+  document.getElementById('phoneSelect').value = '+91 98101-1101';
+  onPhoneChange();
+  document.getElementById('otpInput').value = '0000';
+  await confirmDeliveryWithOtp();
+  await confirmDeliveryWithOtp();
+  await confirmDeliveryWithOtp();
+}, _local.demoOtpLockout);
+demoGhostTanker = () => runApi(async () => {
+  if (!activeDeliveriesForZone('Z5').length) await dispatchTankerTo('Z5');
+  const del = activeDeliveriesForZone('Z5')[0];
+  if (del) await driverClaimsDelivered(del.tankerId);
+}, _local.demoGhostTanker);
+selectBenchmark = (key) => {
+  if (!backendOnline) return _local.selectBenchmark(key);
+  state.benchScenario = key;
+  ['heatwave', 'hospital_block', 'spam_ghost'].forEach(k => {
+    document.getElementById(`benchBtn-${k}`).className = k === key ? 'btn-sm btn-accent' : 'btn-sm';
+  });
+  apiJson(`/api/benchmark/${encodeURIComponent(key)}`).then(({ scenario, naive, smart }) => {
+    const waitDiff = naive.avgHospWait > 0 ? Math.round(((naive.avgHospWait - smart.avgHospWait) / naive.avgHospWait) * 100) : 0;
+    const etaDiff = naive.totalEta > 0 ? Math.round(((naive.totalEta - smart.totalEta) / naive.totalEta) * 100) : 0;
+    document.getElementById('benchContent').innerHTML = `
+      <p class="strong">${scenario.title} <span class="pill pill-ok">Python API</span></p>
+      <div class="table-wrap"><table class="bench-table"><thead><tr><th>Metric</th><th>Naive FCFS</th><th>TankerSaathi</th><th>Improvement</th></tr></thead>
+      <tbody class="tabular">
+        <tr><td>Hospital / School Avg Wait</td><td>${naive.avgHospWait} min</td><td class="strong">${smart.avgHospWait} min</td><td class="${waitDiff > 0 ? 'txt-ok strong' : 'muted'}">${waitDiff > 0 ? `${waitDiff}% faster` : '—'}</td></tr>
+        <tr><td>Total Route Time / Distance</td><td>${naive.totalEta} min (${naive.totalKm} km)</td><td class="strong">${smart.totalEta} min (${smart.totalKm} km)</td><td class="${etaDiff > 0 ? 'txt-ok strong' : 'muted'}">${etaDiff > 0 ? `${etaDiff}% shorter` : '—'}</td></tr>
+        <tr><td>Wasted Dispatches (Dup / False)</td><td>${naive.wastedDispatches}</td><td class="strong">0</td><td class="txt-ok strong">${naive.wastedDispatches > 0 ? `100% blocked (${naive.wastedDispatches})` : 'Clean input'}</td></tr>
+        <tr><td>Ghost Deliveries Caught</td><td>0 (${naive.ghostUncaught} missed)</td><td class="strong">${smart.ghostCaught} caught</td><td class="txt-ok strong">${smart.ghostCaught > 0 ? 'OTP enforced' : 'None in script'}</td></tr>
+        <tr><td>Critical SLA Breaches (&gt;38m)</td><td>${naive.dryOuts}</td><td class="strong">${smart.dryOuts}</td><td class="txt-ok strong">${naive.dryOuts - smart.dryOuts > 0 ? `${naive.dryOuts - smart.dryOuts} prevented` : 'Even'}</td></tr>
+      </tbody></table></div>`;
+  }).catch(() => _local.selectBenchmark(key));
+};
+
+// =========================================================================
 // BOOT
 // =========================================================================
 applyThemeAttributes();
@@ -1840,3 +2124,4 @@ populateJalZoneSelect();
 setSideTab(state.sideTab || 'keypad');
 setMode(state.mode || 'tanker');
 renderAll();
+probeBackend();
